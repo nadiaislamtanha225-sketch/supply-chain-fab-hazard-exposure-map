@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "supply-chain-fab-hazard-exposure-map"
+version = "0.1.0"
+description = "Maps semiconductor supply-chain sites against natural-hazard exposure and shows how much supply shares the same risk."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT (code); see data/README.md for data" }
+authors = [{ name = "Nadia Islam Tanha" }]
+keywords = ["supply chain", "resilience", "semiconductor", "natural hazard", "earthquake", "map"]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+sc-hazard-map = "sc_hazard_map.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+sc_hazard_map = ["templates/*.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

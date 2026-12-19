@@ -1,0 +1,10 @@
+{
+  "source": "USGS Earthquake Catalog (FDSN event web service)",
+  "service_url": "https://earthquake.usgs.gov/fdsnws/event/1/query",
+  "fetched": "2026-12-18",
+  "catalog_start": "1975-01-01",
+  "catalog_end": "2026-11-30",
+  "minimum_magnitude": 6.0,
+  "radius_km": 300,
+  "rows": 1443
+}

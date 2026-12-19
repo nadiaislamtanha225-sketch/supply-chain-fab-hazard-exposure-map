@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Supply-chain fab hazard exposure map</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  .viz-root {
+    color-scheme: light;
+    --plane: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666;
+    --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11, 11, 11, 0.10); --accent: #257de0;
+    /* exposure tiers: one hue, light to dark (ordinal) */
+    --tier-low: #84b9f3; --tier-moderate: #519ced; --tier-high: #2370cd; --tier-very_high: #0e3d7e;
+  }
+  @media (prefers-color-scheme: dark) {
+    .viz-root {
+      color-scheme: dark;
+      --plane: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
+      --grid: #303030; --axis: #474747; --border: rgba(255, 255, 255, 0.10); --accent: #338ced;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--plane); color: var(--ink);
+         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1120px; margin: 0 auto; padding: 28px 20px 48px; }
+  h1 { font-size: 24px; line-height: 1.2; margin: 0 0 6px; font-weight: 650; }
+  h2 { font-size: 15px; margin: 0; font-weight: 600; }
+  p { margin: 0; }
+  .sub { color: var(--ink-2); }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+          padding: 16px; margin-top: 12px; min-width: 0; }
+  .filters { display: flex; flex-wrap: wrap; gap: 10px 12px; align-items: end; margin: 18px 0 0; }
+  .filters label { display: grid; gap: 4px; font-size: 12px; color: var(--ink-2); }
+  .filters select, .filters button { font: inherit; color: var(--ink); background: var(--surface);
+          border: 1px solid var(--axis); border-radius: 6px; padding: 6px 8px; min-height: 34px; }
+  .filters button { cursor: pointer; }
+  .filters .count { margin-left: auto; color: var(--ink-2); font-size: 13px; padding-bottom: 8px; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  #map { height: 480px; border-radius: 8px; margin-top: 12px; background: #e9eef2; }
+  #map .leaflet-tile-pane { filter: grayscale(1) opacity(0.75); }   /* quiet basemap: the data carries the colour */
+  #map-missing { display: none; margin-top: 12px; padding: 14px; border: 1px dashed var(--axis);
+                 border-radius: 8px; color: var(--ink-2); }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 12px; font-size: 13px; }
+  .legend span.item { display: inline-flex; align-items: center; gap: 6px; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; display: inline-block; flex: none;
+         box-shadow: 0 0 0 2px var(--surface), 0 0 0 3px var(--axis); }
+  .dot.hollow { background: transparent !important; box-shadow: 0 0 0 2px var(--ink-2); }
+
+  .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .tile .label { color: var(--ink-2); font-size: 13px; }
+  .tile .value { font-size: 28px; font-weight: 600; line-height: 1.2; margin-top: 2px; }
+  .tile .note { color: var(--ink-2); font-size: 12px; margin-top: 2px; }
+
+  .table-wrap { overflow-x: auto; margin-top: 12px; }
+  table { border-collapse: collapse; width: 100%; min-width: 780px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--grid); vertical-align: top; }
+  th { font-size: 12px; font-weight: 600; color: var(--ink-2); white-space: nowrap; }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+  td .dot { margin-right: 8px; vertical-align: -1px; }
+  .tier-cell { white-space: nowrap; }
+  .empty { color: var(--ink-2); padding: 16px 0 4px; }
+  .popup { font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; color: #191919; min-width: 210px; }
+  .popup b { font-weight: 600; }
+  .popup dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 6px 0 0; }
+  .popup dt { color: #666666; }
+  .popup dd { margin: 0; }
+  footer { color: var(--ink-2); font-size: 12px; margin-top: 18px; }
+  footer p + p { margin-top: 6px; }
+  @media (max-width: 820px) {
+    .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .filters .count { margin-left: 0; width: 100%; padding-bottom: 0; }
+    #map { height: 360px; }
+  }
+</style>
+</head>
+<body class="viz-root">
+<main>
+  <header>
+    <h1>Supply-chain fab hazard exposure map</h1>
+    <p class="sub" id="subtitle"></p>
+  </header>
+
+  <section class="filters" aria-label="Filters">
+    <label>Product group <select id="f-group"></select></label>
+    <label>Seismic exposure <select id="f-tier"></select></label>
+    <label>Status <select id="f-status">
+      <option value="">All</option><option value="operating">Operating</option>
+      <option value="halted">Halted</option><option value="closed">Closed</option></select></label>
+    <button id="f-reset" type="button">Clear filters</button>
+    <p class="count" id="count" aria-live="polite"></p>
+  </section>
+
+  <section class="tiles" aria-label="Summary" style="margin-top:12px">
+    <div class="card tile" style="margin-top:0"><p class="label">Sites shown</p><p class="value" id="t-sites"></p><p class="note" id="t-sites-note"></p></div>
+    <div class="card tile" style="margin-top:0"><p class="label">In high or very high tier</p><p class="value" id="t-elevated"></p><p class="note" id="t-elevated-note"></p></div>
+    <div class="card tile" style="margin-top:0"><p class="label">Countries</p><p class="value" id="t-countries"></p><p class="note">of origin among sites shown</p></div>
+    <div class="card tile" style="margin-top:0"><p class="label">Strongest earthquake nearby</p><p class="value" id="t-max"></p><p class="note" id="t-max-note"></p></div>
+  </section>
+
+  <section class="card">
+    <h2>Sites by seismic exposure</h2>
+    <p class="sub" id="map-sub"></p>
+    <div id="map" role="application" aria-label="Map of supply-chain sites coloured by seismic exposure tier"></div>
+    <p id="map-missing">The map needs an internet connection to load. Every site and its exposure is listed in the table below.</p>
+    <div class="legend" id="legend" aria-label="Legend"></div>
+  </section>
+
+  <section class="card">
+    <h2>Sites</h2>
+    <p class="sub">Sorted from most to least exposed. Rates count earthquakes of magnitude 6.0 or more.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th>Site</th><th>Location</th><th>Product group</th><th>Exposure tier</th>
+          <th class="n" id="th-rate"></th><th class="n" id="th-m7"></th><th class="n">Largest magnitude</th><th>Status</th>
+        </tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <p class="empty" id="empty" hidden>No sites match the filters.</p>
+  </section>
+
+  <footer id="footer"></footer>
+</main>
+
+<script id="payload" type="application/json">{"meta": {"version": "0.1.0", "as_of": "2026-11-30", "generated": "2026-12-18", "index_radius_km": 150, "fetch_radius_km": 300, "tier_bounds": {"very_high": 4.0, "high": 1.0, "moderate": 0.0}}, "tiers": [{"id": "low", "label": "Low"}, {"id": "moderate", "label": "Moderate"}, {"id": "high", "label": "High"}, {"id": "very_high", "label": "Very high"}], "groups": {"logic_foundry": "Logic foundry", "memory_dram": "Memory (DRAM)", "memory_nand": "Memory (NAND)", "automotive_and_mcu": "Automotive and MCU", "power_and_analog": "Power and analog", "image_sensors": "Image sensors", "silicon_wafers": "Silicon wafers", "high_purity_quartz": "High-purity quartz", "specialty_gases": "Specialty gases", "lithography_components": "Lithography components", "assembly_and_test": "Assembly and test", "unspecified": "Unspecified"}, "sites": [{"id": "renesas-naka", "name": "Renesas Naka factory", "operator": "Renesas Electronics", "locality": "Hitachinaka, Ibaraki, Japan", "country": "JP", "stage": "Fabrication", "group": "automotive_and_mcu", "status": "operating", "lat": 36.3961, "lon": 140.535, "tier": "very_high", "per_decade": 9.05, "n_m6": 47, "n_m7": 12, "max_mag": 9.1, "events": ["SDE-2011-001", "SDE-2021-001", "SDE-2021-003", "SDE-2022-003"], "notes": ""}, {"id": "shin-etsu-shirakawa", "name": "Shin-Etsu Handotai Shirakawa plant", "operator": "Shin-Etsu Handotai", "locality": "Nishigo, Fukushima, Japan", "country": "JP", "stage": "Wafers and substrates", "group": "silicon_wafers", "status": "operating", "lat": 37.1417, "lon": 140.155, "tier": "very_high", "per_decade": 6.74, "n_m6": 35, "n_m7": 15, "max_mag": 9.1, "events": ["SDE-2011-001", "SDE-2021-001"], "notes": ""}, {"id": "sony-kumamoto", "name": "Sony Kumamoto Technology Center", "operator": "Sony Semiconductor Manufacturing", "locality": "Kikuyo, Kumamoto, Japan", "country": "JP", "stage": "Fabrication", "group": "image_sensors", "status": "operating", "lat": 32.8626, "lon": 130.828, "tier": "high", "per_decade": 3.66, "n_m6": 19, "n_m7": 2, "max_mag": 7.1, "events": ["SDE-2016-002"], "notes": ""}, {"id": "renesas-kawashiri", "name": "Renesas Kawashiri factory", "operator": "Renesas Semiconductor Manufacturing", "locality": "Kumamoto, Kumamoto, Japan", "country": "JP", "stage": "Fabrication", "group": "automotive_and_mcu", "status": "operating", "lat": 32.8034, "lon": 130.708, "tier": "high", "per_decade": 3.47, "n_m6": 18, "n_m7": 2, "max_mag": 7.1, "events": ["SDE-2016-002"], "notes": "Located in Kumamoto City; coordinates are the city centroid."}, {"id": "renesas-takasaki", "name": "Renesas Takasaki factory", "operator": "Renesas Electronics", "locality": "Takasaki, Gunma, Japan", "country": "JP", "stage": "Unspecified", "group": "unspecified", "status": "operating", "lat": 36.3221, "lon": 139.003, "tier": "high", "per_decade": 2.5, "n_m6": 13, "n_m7": 5, "max_mag": 7.9, "events": ["SDE-2022-003"], "notes": "Stage and products not stated in the dataset's sources."}, {"id": "renesas-yonezawa", "name": "Renesas Yonezawa factory", "operator": "Renesas Electronics", "locality": "Yonezawa, Yamagata, Japan", "country": "JP", "stage": "Unspecified", "group": "unspecified", "status": "operating", "lat": 37.9218, "lon": 140.116, "tier": "very_high", "per_decade": 5.97, "n_m6": 31, "n_m7": 16, "max_mag": 9.1, "events": ["SDE-2022-003"], "notes": "Stage and products not stated in the dataset's sources."}, {"id": "kioxia-yokkaichi", "name": "Kioxia and Western Digital Yokkaichi Operations", "operator": "Kioxia; Western Digital", "locality": "Yokkaichi, Mie, Japan", "country": "JP", "stage": "Fabrication", "group": "memory_nand", "status": "operating", "lat": 34.9648, "lon": 136.625, "tier": "high", "per_decade": 1.16, "n_m6": 6, "n_m7": 5, "max_mag": 7.5, "events": ["SDE-2019-002"], "notes": ""}, {"id": "akm-nobeoka", "name": "Asahi Kasei Microdevices Nobeoka plant", "operator": "Asahi Kasei Microdevices", "locality": "Nobeoka, Miyazaki, Japan", "country": "JP", "stage": "Fabrication", "group": "power_and_analog", "status": "closed", "lat": 32.5823, "lon": 131.665, "tier": "high", "per_decade": 3.66, "n_m6": 19, "n_m7": 2, "max_mag": 7.1, "events": ["SDE-2020-002"], "notes": "Out of production since the October 2020 fire."}, {"id": "kaga-toshiba", "name": "Kaga Toshiba Electronics", "operator": "Toshiba Electronic Devices and Storage", "locality": "Nomi, Ishikawa, Japan", "country": "JP", "stage": "Fabrication", "group": "power_and_analog", "status": "operating", "lat": 36.4392, "lon": 136.542, "tier": "high", "per_decade": 1.73, "n_m6": 9, "n_m7": 1, "max_mag": 7.5, "events": ["SDE-2024-001"], "notes": ""}, {"id": "tpsco-uozu", "name": "Tower Partners Semiconductor Uozu fab", "operator": "Tower Partners Semiconductor", "locality": "Uozu, Toyama, Japan", "country": "JP", "stage": "Fabrication", "group": "logic_foundry", "status": "operating", "lat": 36.8171, "lon": 137.418, "tier": "high", "per_decade": 2.7, "n_m6": 14, "n_m7": 1, "max_mag": 7.5, "events": ["SDE-2024-001"], "notes": ""}, {"id": "tpsco-tonami", "name": "Tower Partners Semiconductor Tonami fab", "operator": "Tower Partners Semiconductor", "locality": "Tonami, Toyama, Japan", "country": "JP", "stage": "Fabrication", "group": "logic_foundry", "status": "operating", "lat": 36.6364, "lon": 136.947, "tier": "high", "per_decade": 1.73, "n_m6": 9, "n_m7": 1, "max_mag": 7.5, "events": ["SDE-2024-001"], "notes": ""}, {"id": "shin-etsu-naoetsu", "name": "Shin-Etsu Chemical Naoetsu plant", "operator": "Shin-Etsu Chemical", "locality": "Joetsu, Niigata, Japan", "country": "JP", "stage": "Wafers and substrates", "group": "silicon_wafers", "status": "operating", "lat": 37.1479, "lon": 138.236, "tier": "high", "per_decade": 2.31, "n_m6": 12, "n_m7": 2, "max_mag": 7.9, "events": ["SDE-2024-001"], "notes": "Product group as reported by TrendForce for the 2024 earthquake."}, {"id": "globalwafers-niigata", "name": "GlobalWafers Japan Niigata plant", "operator": "GlobalWafers Japan", "locality": "Seiro, Niigata, Japan", "country": "JP", "stage": "Wafers and substrates", "group": "silicon_wafers", "status": "operating", "lat": 37.9745, "lon": 139.274, "tier": "high", "per_decade": 1.54, "n_m6": 8, "n_m7": 14, "max_mag": 9.1, "events": ["SDE-2024-001"], "notes": "The dataset's sources say only Niigata; the town is not confirmed by a listed source."}, {"id": "tsmc-tainan", "name": "TSMC Tainan fabs (Fab 6, Fab 14, Fab 18)", "operator": "TSMC", "locality": "Shanhua District, Tainan, Taiwan", "country": "TW", "stage": "Fabrication", "group": "logic_foundry", "status": "operating", "lat": 23.1323, "lon": 120.297, "tier": "very_high", "per_decade": 5.2, "n_m6": 27, "n_m7": 7, "max_mag": 7.7, "events": ["SDE-2016-001", "SDE-2018-002", "SDE-2019-001", "SDE-2024-002", "SDE-2025-001"], "notes": "Southern Taiwan Science Park; coordinates are the district centroid."}, {"id": "umc-tainan", "name": "UMC Fab 12A", "operator": "United Microelectronics Corporation", "locality": "Shanhua District, Tainan, Taiwan", "country": "TW", "stage": "Fabrication", "group": "logic_foundry", "status": "operating", "lat": 23.1323, "lon": 120.297, "tier": "very_high", "per_decade": 5.2, "n_m6": 27, "n_m7": 7, "max_mag": 7.7, "events": ["SDE-2016-001", "SDE-2025-001"], "notes": "Southern Taiwan Science Park; coordinates are the district centroid."}, {"id": "tsmc-hsinchu", "name": "TSMC Hsinchu fabs", "operator": "TSMC", "locality": "East District, Hsinchu, Taiwan", "country": "TW", "stage": "Fabrication", "group": "logic_foundry", "status": "operating", "lat": 24.8047, "lon": 120.974, "tier": "very_high", "per_decade": 7.71, "n_m6": 40, "n_m7": 6, "max_mag": 7.7, "events": ["SDE-2018-002", "SDE-2021-004", "SDE-2024-002"], "notes": "Hsinchu Science Park; coordinates are the district centroid."}, {"id": "tsmc-taichung", "name": "TSMC Taichung fabs", "operator": "TSMC", "locality": "Xitun District, Taichung, Taiwan", "country": "TW", "stage": "Fabrication", "group": "logic_foundry", "status": "operating", "lat": 24.1653, "lon": 120.634, "tier": "very_high", "per_decade": 7.9, "n_m6": 41, "n_m7": 7, "max_mag": 7.7, "events": ["SDE-2018-002", "SDE-2021-004", "SDE-2024-002"], "notes": "Central Taiwan Science Park; coordinates are the district centroid."}, {"id": "micron-taoyuan", "name": "Micron Fab 2 (former Inotera)", "operator": "Micron Technology", "locality": "Guishan District, Taoyuan, Taiwan", "country": "TW", "stage": "Fabrication", "group": "memory_dram", "status": "operating", "lat": 24.9925, "lon": 121.338, "tier": "very_high", "per_decade": 8.86, "n_m6": 46, "n_m7": 5, "max_mag": 7.7, "events": ["SDE-2017-001"], "notes": "The dataset's sources say only Taoyuan; the district is not confirmed by a listed source."}, {"id": "micron-taichung", "name": "Micron Taichung fab", "operator": "Micron Technology", "locality": "Houli District, Taichung, Taiwan", "country": "TW", "stage": "Fabrication", "group": "memory_dram", "status": "operating", "lat": 24.3049, "lon": 120.711, "tier": "very_high", "per_decade": 8.48, "n_m6": 44, "n_m7": 7, "max_mag": 7.7, "events": ["SDE-2021-004"], "notes": "The dataset's sources say only Taichung; the district is not confirmed by a listed source."}, {"id": "samsung-austin", "name": "Samsung Austin Semiconductor", "operator": "Samsung Electronics", "locality": "Austin, Texas, United States", "country": "US", "stage": "Fabrication", "group": "logic_foundry", "status": "operating", "lat": 30.2649, "lon": -97.7474, "tier": "low", "per_decade": 0.0, "n_m6": 0, "n_m7": 0, "max_mag": null, "events": ["SDE-2021-002"], "notes": ""}, {"id": "nxp-austin", "name": "NXP Austin fabs", "operator": "NXP Semiconductors", "locality": "Austin, Texas, United States", "country": "US", "stage": "Fabrication", "group": "automotive_and_mcu", "status": "operating", "lat": 30.2649, "lon": -97.7474, "tier": "low", "per_decade": 0.0, "n_m6": 0, "n_m7": 0, "max_mag": null, "events": ["SDE-2021-002"], "notes": ""}, {"id": "infineon-austin", "name": "Infineon Austin fab", "operator": "Infineon Technologies", "locality": "Austin, Texas, United States", "country": "US", "stage": "Fabrication", "group": "automotive_and_mcu", "status": "operating", "lat": 30.2649, "lon": -97.7474, "tier": "low", "per_decade": 0.0, "n_m6": 0, "n_m7": 0, "max_mag": null, "events": ["SDE-2021-002"], "notes": ""}, {"id": "sibelco-spruce-pine", "name": "Sibelco Spruce Pine operations", "operator": "Sibelco", "locality": "Spruce Pine, North Carolina, United States", "country": "US", "stage": "Raw materials", "group": "high_purity_quartz", "status": "operating", "lat": 35.9148, "lon": -82.0664, "tier": "low", "per_decade": 0.0, "n_m6": 0, "n_m7": 0, "max_mag": null, "events": ["SDE-2024-003"], "notes": ""}, {"id": "quartz-corp-spruce-pine", "name": "The Quartz Corp Spruce Pine operations", "operator": "The Quartz Corp", "locality": "Spruce Pine, North Carolina, United States", "country": "US", "stage": "Raw materials", "group": "high_purity_quartz", "status": "operating", "lat": 35.9148, "lon": -82.0664, "tier": "low", "per_decade": 0.0, "n_m6": 0, "n_m7": 0, "max_mag": null, "events": ["SDE-2024-003"], "notes": ""}, {"id": "samsung-pyeongtaek", "name": "Samsung Pyeongtaek fab", "operator": "Samsung Electronics", "locality": "Pyeongtaek, Gyeonggi, South Korea", "country": "KR", "stage": "Fabrication", "group": "memory_nand", "status": "operating", "lat": 36.9925, "lon": 127.113, "tier": "low", "per_decade": 0.0, "n_m6": 0, "n_m7": 0, "max_mag": null, "events": ["SDE-2018-001"], "notes": ""}, {"id": "samsung-hwaseong", "name": "Samsung Hwaseong complex", "operator": "Samsung Electronics", "locality": "Hwaseong, Gyeonggi, South Korea", "country": "KR", "stage": "Fabrication", "group": "memory_dram", "status": "operating", "lat": 37.1995, "lon": 126.831, "tier": "low", "per_decade": 0.0, "n_m6": 0, "n_m7": 0, "max_mag": null, "events": ["SDE-2019-004"], "notes": "Makes DRAM and NAND; grouped under DRAM."}, {"id": "skhynix-wuxi", "name": "SK Hynix Wuxi fab", "operator": "SK Hynix", "locality": "Wuxi, Jiangsu, China", "country": "CN", "stage": "Fabrication", "group": "memory_dram", "status": "operating", "lat": 31.5777, "lon": 120.295, "tier": "low", "per_decade": 0.0, "n_m6": 0, "n_m7": 0, "max_mag": 6.0, "events": ["SDE-2013-001"], "notes": ""}, {"id": "samsung-xian", "name": "Samsung Xi'an NAND fabs", "operator": "Samsung Electronics", "locality": "Xi'an, Shaanxi, China", "country": "CN", "stage": "Fabrication", "group": "memory_nand", "status": "operating", "lat": 34.261, "lon": 108.942, "tier": "low", "per_decade": 0.0, "n_m6": 0, "n_m7": 0, "max_mag": null, "events": ["SDE-2021-006"], "notes": ""}, {"id": "micron-xian", "name": "Micron Xi'an assembly and test site", "operator": "Micron Technology", "locality": "Xi'an, Shaanxi, China", "country": "CN", "stage": "Assembly, test and packaging", "group": "assembly_and_test", "status": "operating", "lat": 34.261, "lon": 108.942, "tier": "low", "per_decade": 0.0, "n_m6": 0, "n_m7": 0, "max_mag": null, "events": ["SDE-2021-006"], "notes": ""}, {"id": "smic-shanghai", "name": "SMIC Shanghai fabs", "operator": "SMIC", "locality": "Pudong, Shanghai, China", "country": "CN", "stage": "Fabrication", "group": "logic_foundry", "status": "operating", "lat": 31.2233, "lon": 121.54, "tier": "low", "per_decade": 0.0, "n_m6": 0, "n_m7": 0, "max_mag": 6.0, "events": ["SDE-2022-004"], "notes": "The dataset's sources say only Shanghai; the district is not confirmed by a listed source."}, {"id": "huahong-shanghai", "name": "Hua Hong Semiconductor Shanghai fabs", "operator": "Hua Hong Semiconductor", "locality": "Pudong, Shanghai, China", "country": "CN", "stage": "Fabrication", "group": "logic_foundry", "status": "operating", "lat": 31.2233, "lon": 121.54, "tier": "low", "per_decade": 0.0, "n_m6": 0, "n_m7": 0, "max_mag": 6.0, "events": ["SDE-2022-004"], "notes": "The dataset's sources say only Shanghai; the district is not confirmed by a listed source."}, {"id": "nexperia-dongguan", "name": "Nexperia China Dongguan plant", "operator": "Nexperia", "locality": "Dongguan, Guangdong, China", "country": "CN", "stage": "Assembly, test and packaging", "group": "assembly_and_test", "status": "operating", "lat": 23.0184, "lon": 113.745, "tier": "low", "per_decade": 0.0, "n_m6": 0, "n_m7": 0, "max_mag": null, "events": ["SDE-2025-002"], "notes": ""}, {"id": "infineon-melaka", "name": "Infineon Melaka back-end site", "operator": "Infineon Technologies", "locality": "Melaka, Malaysia", "country": "MY", "stage": "Assembly, test and packaging", "group": "assembly_and_test", "status": "operating", "lat": 2.3294, "lon": 102.288, "tier": "low", "per_decade": 0.0, "n_m6": 0, "n_m7": 0, "max_mag": 6.2, "events": ["SDE-2021-005"], "notes": ""}, {"id": "st-muar", "name": "STMicroelectronics Muar assembly plant", "operator": "STMicroelectronics", "locality": "Muar, Johor, Malaysia", "country": "MY", "stage": "Assembly, test and packaging", "group": "assembly_and_test", "status": "operating", "lat": 2.05, "lon": 102.567, "tier": "low", "per_decade": 0.0, "n_m6": 0, "n_m7": 0, "max_mag": 6.2, "events": ["SDE-2021-005"], "notes": ""}, {"id": "renesas-kl", "name": "Renesas Semiconductor KL", "operator": "Renesas Electronics", "locality": "Kuala Lumpur, Malaysia", "country": "MY", "stage": "Assembly, test and packaging", "group": "assembly_and_test", "status": "operating", "lat": 3.1517, "lon": 101.694, "tier": "low", "per_decade": 0.0, "n_m6": 0, "n_m7": 0, "max_mag": 6.3, "events": ["SDE-2020-001"], "notes": ""}, {"id": "idt-penang", "name": "Integrated Device Technology Malaysia", "operator": "Renesas Electronics", "locality": "Penang, Malaysia", "country": "MY", "stage": "Assembly, test and packaging", "group": "assembly_and_test", "status": "operating", "lat": 5.4065, "lon": 100.256, "tier": "low", "per_decade": 0.0, "n_m6": 0, "n_m7": 0, "max_mag": 6.3, "events": ["SDE-2020-001"], "notes": "Coordinates are for the state of Penang."}, {"id": "asml-berlin", "name": "ASML Berlin", "operator": "ASML", "locality": "Berlin, Germany", "country": "DE", "stage": "Equipment", "group": "lithography_components", "status": "operating", "lat": 52.5174, "lon": 13.3951, "tier": "low", "per_decade": 0.0, "n_m6": 0, "n_m7": 0, "max_mag": null, "events": ["SDE-2022-001"], "notes": ""}, {"id": "ingas-mariupol", "name": "Ingas neon plant", "operator": "Ingas", "locality": "Mariupol, Ukraine", "country": "UA", "stage": "Gases and chemicals", "group": "specialty_gases", "status": "halted", "lat": 47.0958, "lon": 37.55, "tier": "low", "per_decade": 0.0, "n_m6": 0, "n_m7": 0, "max_mag": null, "events": ["SDE-2022-002"], "notes": "Halted in 2022; current status not checked."}, {"id": "cryoin-odesa", "name": "Cryoin neon plant", "operator": "Cryoin", "locality": "Odesa, Ukraine", "country": "UA", "stage": "Gases and chemicals", "group": "specialty_gases", "status": "halted", "lat": 46.4843, "lon": 30.7323, "tier": "low", "per_decade": 0.0, "n_m6": 0, "n_m7": 0, "max_mag": null, "events": ["SDE-2022-002"], "notes": "Halted in 2022; current status not checked."}]}</script>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+(function () {
+  "use strict";
+  var data = JSON.parse(document.getElementById("payload").textContent);
+  var SITES = data.sites, META = data.meta;
+  var TIER_ORDER = data.tiers.map(function (t) { return t.id; });
+  var TIER_LABEL = {};
+  data.tiers.forEach(function (t) { TIER_LABEL[t.id] = t.label; });
+  var css = getComputedStyle(document.body);
+  var TIER_COLOR = {};
+  TIER_ORDER.forEach(function (t) { TIER_COLOR[t] = css.getPropertyValue("--tier-" + t).trim(); });
+  var state = { group: "", tier: "", status: "" };
+
+  function $(id) { return document.getElementById(id); }
+  function el(tag, props, children) {
+    var node = document.createElement(tag);
+    Object.keys(props || {}).forEach(function (k) {
+      if (k === "text") node.textContent = props[k];
+      else if (k === "class") node.className = props[k];
+      else node.setAttribute(k, props[k]);
+    });
+    (children || []).forEach(function (c) { if (c) node.appendChild(c); });
+    return node;
+  }
+  function plural(n, word) { return n + " " + word + (n === 1 ? "" : "s"); }
+  function cap(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
+  function dot(site) {
+    var d = el("span", { "class": "dot" + (site.status === "operating" ? "" : " hollow") });
+    d.style.background = TIER_COLOR[site.tier];
+    return d;
+  }
+  function matches(s) {
+    return (!state.group || s.group === state.group) && (!state.tier || s.tier === state.tier) &&
+           (!state.status || s.status === state.status);
+  }
+
+  // -------------------------------------------------------------- map
+  var map = null, layer = null, fitted = false;
+  if (window.L) {
+    map = L.map("map", { worldCopyJump: true, scrollWheelZoom: false }).setView([25, 70], 2);
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 12,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+    }).addTo(map);
+    layer = L.layerGroup().addTo(map);
+  } else {
+    $("map").style.display = "none";
+    $("map-missing").style.display = "block";
+  }
+
+  function popup(s) {
+    var box = el("div", { "class": "popup" }, [el("b", { text: s.name })]);
+    var dl = el("dl");
+    function add(term, value) {
+      if (value === null || value === undefined || value === "") return;
+      dl.appendChild(el("dt", { text: term }));
+      dl.appendChild(el("dd", { text: String(value) }));
+    }
+    add("Operator", s.operator);
+    add("Location", s.locality);
+    add("Stage", s.stage);
+    add("Product group", data.groups[s.group] || s.group);
+    add("Status", cap(s.status));
+    add("Seismic exposure", TIER_LABEL[s.tier]);
+    add("M6+ within " + META.index_radius_km + " km", s.n_m6 + " since 1975 (" + s.per_decade + " per decade)");
+    add("M7+ within " + META.fetch_radius_km + " km", s.n_m7);
+    add("Largest nearby", s.max_mag === null ? "none of M6 or more" : "M" + s.max_mag);
+    add("Past disruptions", s.events.join(", "));
+    box.appendChild(dl);
+    return box;
+  }
+
+  function drawMap(sites) {
+    if (!map) return;
+    layer.clearLayers();
+    // Offset sites that share coordinates so each stays visible and clickable.
+    var seen = {};
+    sites.slice().sort(function (a, b) { return TIER_ORDER.indexOf(a.tier) - TIER_ORDER.indexOf(b.tier); })
+      .forEach(function (s) {
+        var key = s.lat + "," + s.lon, k = seen[key] || 0;
+        seen[key] = k + 1;
+        var lat = s.lat + (k ? 0.06 * Math.sin(k * 2.1) : 0), lon = s.lon + (k ? 0.07 * Math.cos(k * 2.1) : 0);
+        var operating = s.status === "operating";
+        var marker = L.circleMarker([lat, lon], {
+          radius: 7, weight: 2, color: operating ? "#ffffff" : TIER_COLOR[s.tier],
+          fillColor: TIER_COLOR[s.tier], fillOpacity: operating ? 1 : 0.15
+        });
+        marker.bindTooltip(s.name + " \u2013 " + TIER_LABEL[s.tier].toLowerCase() + " exposure");
+        marker.bindPopup(popup(s));
+        marker.addTo(layer);
+      });
+    if (!fitted && sites.length) {       // frame all sites once; later filters keep the user's view
+      map.fitBounds(L.latLngBounds(sites.map(function (s) { return [s.lat, s.lon]; })), { padding: [30, 30] });
+      fitted = true;
+    }
+  }
+
+  // ------------------------------------------------------------ render
+  function render() {
+    var sites = SITES.filter(matches);
+    $("count").textContent = "Showing " + sites.length + " of " + plural(SITES.length, "site");
+
+    var elevated = sites.filter(function (s) { return s.tier === "high" || s.tier === "very_high"; });
+    var countries = {};
+    sites.forEach(function (s) { countries[s.country] = 1; });
+    var strongest = sites.filter(function (s) { return s.max_mag !== null; })
+      .sort(function (a, b) { return b.max_mag - a.max_mag; })[0];
+    $("t-sites").textContent = sites.length;
+    $("t-sites-note").textContent = sites.filter(function (s) { return s.status === "operating"; }).length + " operating";
+    $("t-elevated").textContent = elevated.length;
+    $("t-elevated-note").textContent = sites.length ? Math.round(elevated.length / sites.length * 100) + "% of sites shown" : "";
+    $("t-countries").textContent = Object.keys(countries).length;
+    $("t-max").textContent = strongest ? "M" + strongest.max_mag : "\u2013";
+    $("t-max-note").textContent = strongest ? "within " + META.fetch_radius_km + " km of " + strongest.name : "none of M6 or more";
+
+    var legend = $("legend");
+    legend.textContent = "";
+    TIER_ORDER.forEach(function (t) {
+      var n = sites.filter(function (s) { return s.tier === t; }).length;
+      var d = el("span", { "class": "dot" });
+      d.style.background = TIER_COLOR[t];
+      legend.appendChild(el("span", { "class": "item" }, [d, el("span", { text: TIER_LABEL[t] + " (" + n + ")" })]));
+    });
+    legend.appendChild(el("span", { "class": "item" }, [el("span", { "class": "dot hollow" }),
+      el("span", { text: "Outline only: halted or closed" })]));
+
+    var body = $("rows");
+    body.textContent = "";
+    sites.slice().sort(function (a, b) {
+      return TIER_ORDER.indexOf(b.tier) - TIER_ORDER.indexOf(a.tier) || b.per_decade - a.per_decade ||
+             (a.name < b.name ? -1 : 1);
+    }).forEach(function (s) {
+      body.appendChild(el("tr", {}, [
+        el("td", {}, [el("b", { text: s.name }), el("div", { "class": "sub", text: s.operator })]),
+        el("td", { text: s.locality }),
+        el("td", { text: data.groups[s.group] || s.group }),
+        el("td", { "class": "tier-cell" }, [dot(s), document.createTextNode(TIER_LABEL[s.tier])]),
+        el("td", { "class": "n", text: s.per_decade.toFixed(1) }),
+        el("td", { "class": "n", text: s.n_m7 }),
+        el("td", { "class": "n", text: s.max_mag === null ? "" : s.max_mag.toFixed(1) }),
+        el("td", { text: cap(s.status) })
+      ]));
+    });
+    $("empty").hidden = sites.length > 0;
+    drawMap(sites);
+  }
+
+  // -------------------------------------------------------------- init
+  function fill(id, options, all) {
+    var select = $(id);
+    select.appendChild(el("option", { value: "", text: all }));
+    options.forEach(function (o) { select.appendChild(el("option", { value: o[0], text: o[1] })); });
+  }
+  var used = {};
+  SITES.forEach(function (s) { used[s.group] = 1; });
+  fill("f-group", Object.keys(data.groups).filter(function (g) { return used[g]; })
+    .map(function (g) { return [g, data.groups[g]]; }), "All product groups");
+  fill("f-tier", data.tiers.map(function (t) { return [t.id, t.label]; }), "All tiers");
+  [["f-group", "group"], ["f-tier", "tier"], ["f-status", "status"]].forEach(function (pair) {
+    $(pair[0]).addEventListener("change", function () { state[pair[1]] = this.value; render(); });
+  });
+  $("f-reset").addEventListener("click", function () {
+    state.group = state.tier = state.status = "";
+    ["f-group", "f-tier", "f-status"].forEach(function (id) { $(id).value = ""; });
+    render();
+  });
+
+  $("subtitle").textContent = "Where semiconductor supply-chain sites sit relative to historical earthquake " +
+    "activity, so shared exposure can be seen before an event.";
+  $("map-sub").textContent = "Darker means more strong earthquakes nearby since 1975. Select a site for details.";
+  $("th-rate").textContent = "M6+ within " + META.index_radius_km + " km, per decade";
+  $("th-m7").textContent = "M7+ within " + META.fetch_radius_km + " km";
+  var b = META.tier_bounds;
+  $("footer").appendChild(el("p", { text: "Tiers by earthquakes of magnitude 6.0 or more within " +
+    META.index_radius_km + " km per decade: very high " + b.very_high + " or more, high " + b.high +
+    " to under " + b.very_high + ", moderate above 0, low none. Earthquake record: USGS catalog, 1975 to " +
+    META.as_of + ". Site coordinates are locality centroids from OpenStreetMap, not plant locations." }));
+  $("footer").appendChild(el("p", { text: "This is an index of historical seismicity, not a probabilistic hazard " +
+    "model, and the site list is not a census of the industry. Version " + META.version +
+    ", generated " + META.generated + "." }));
+  render();
+})();
+</script>
+</body>
+</html>
